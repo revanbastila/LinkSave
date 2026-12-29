@@ -126,6 +126,21 @@ def motion_groups(url):
             addr=(im.get('video') or {}).get('play_addr') or {}
             yield candidates(addr.get('url_list') or [])
 
+@lru_cache(maxsize=1)
+def weibo_post(url):
+    key=urlsplit(url).path.rstrip('/').split('/')[-1]
+    if not key.isalnum(): return {}
+    with get('https://weibo.com/ajax/statuses/show?id='+key,'https://weibo.com/') as f:
+        return json.load(f)
+
+@lru_cache(maxsize=1)
+def x_post(url):
+    from yt_dlp.extractor.twitter import TwitterIE
+    match=re.search(r'/status(?:es)?/([0-9]+)',url)
+    if not match: return {}
+    with YoutubeDL({'quiet':True}) as dl:
+        return TwitterIE(dl)._call_syndication_api(match[1])
+
 def pictures(url):
     d=site(url)
     if d=='xiaohongshu.com':
@@ -138,20 +153,14 @@ def pictures(url):
         photos=item.get('images') or (item.get('image_post_info') or {}).get('images') or []
         return [im.get('url_list') or (im.get('display_image') or {}).get('url_list') or [] for im in photos]
     if d in ('weibo.cn','weibo.com'):
-        key=urlsplit(url).path.rstrip('/').split('/')[-1]
-        if not key.isalnum(): return []
-        with get('https://weibo.com/ajax/statuses/show?id='+key,'https://weibo.com/') as f: data=json.load(f)
+        data=weibo_post(url)
         info=data.get('pic_infos') or {}
         if not info:
             info={str(i):pic for i,pic in enumerate(data.get('pics') or [])}
         keys=[k for k in data.get('pic_ids') or [] if k in info] or list(info)
         return [[(info[k].get(size) or {}).get('url') for size in ('largest','original','large')]+[info[k].get('url')] for k in keys]
     if d in ('twitter.com','x.com'):
-        from yt_dlp.extractor.twitter import TwitterIE
-        match=re.search(r'/status(?:es)?/([0-9]+)',url)
-        if not match: return []
-        with YoutubeDL({'quiet':True}) as dl:
-            post=TwitterIE(dl)._call_syndication_api(match[1])
+        post=x_post(url)
         return [[im['media_url_https']+':orig',im['media_url_https']] for im in post.get('mediaDetails',[]) if im.get('type')=='photo' and im.get('media_url_https')]
     return []
 
@@ -211,12 +220,14 @@ def album(url,groups=None):
             else: errors+=1
     if errors: raise ValueError('%d 项图片未能保存'%errors)
 
-def video(url,lib):
-    opts={'format':'bv*+ba/b','noplaylist':True,'playlistend':30,'quiet':True,'noprogress':True,
+def video_options(lib):
+    return {'format':'bv*+ba/b','noplaylist':True,'playlistend':30,'quiet':True,'noprogress':True,
           'socket_timeout':20,'retries':2,'fragment_retries':2,'skip_unavailable_fragments':False,
           'outtmpl':'clip-%(autonumber)03d.%(ext)s','ffmpeg_location':os.path.join(lib,'libffmpeg.so'),
           'js_runtimes':{'quickjs':{'path':os.path.join(lib,'libqjs.so')}},
           'progress_hooks':[progress],'match_filter':lambda info,**kw:'直播暂不支持' if info.get('is_live') else None}
+def video(url,lib):
+    opts=video_options(lib)
     try:
         with YoutubeDL(opts) as dl: dl.extract_info(url,download=True)
     except Exception:
@@ -308,8 +319,154 @@ def explain(exc):
     if 'sign in' in reason or 'login required' in reason or 'http error 401' in reason: return '平台要求登录后查看此内容'
     return '未识别到图片或视频，请复制完整的作品分享链接'
 
+# The Android UI retains only this compact list in memory. No download during discovery.
+def entry(kind, previews, links=(), ref='', **extra):
+    def secure(u):
+        if u.startswith('//'): return 'https:'+u
+        return 'https://'+u[7:] if u.startswith('http://') else u
+    return dict(kind=kind, previews=[secure(u) for u in candidates(previews)][:4],
+                urls=[secure(u) for u in candidates(links)], ref=ref, **extra)
+
+def gallery(url,groups,ref,images=()):
+    try: motions=list(motion_groups(url))
+    except (ValueError,TypeError,AttributeError): motions=[]
+    rows=[]
+    for i,group in enumerate(groups):
+        links=candidates(group)
+        im=images[i] if i<len(images) else {}
+        thumbs=[im.get('urlPre'),im.get('thumbnail')]
+        thumbs.extend(v.get('url') for v in im.get('infoList') or [] if v.get('imageScene') in ('H5_PRV','WB_PRV'))
+        thumbs.extend((im.get('download_url_list') or [])[:1])
+        thumbs.extend(links)
+        if links: rows.append(entry('image',thumbs,links,ref))
+        if i<len(motions) and motions[i]: rows.append(entry('motion',thumbs,motions[i],ref))
+    return rows
+
+def inspect_video(url,lib):
+    opts=video_options(lib)
+    opts.update(skip_download=True,quiet=True)
+    if site(url) in ('x.com','twitter.com'):
+        url=re.sub(r'/(photo|video)/[0-9]+(?=[?#]|$)','',url)
+    try:
+        with YoutubeDL(opts) as dl: info=dl.extract_info(url,download=False)
+    except Exception:
+        if site(url) not in ('x.com','twitter.com'): raise
+        opts['extractor_args']={'twitter':{'api':['syndication']}}
+        with YoutubeDL(opts) as dl: info=dl.extract_info(url,download=False)
+    rows=[]
+    for i,v in enumerate(info.get('entries',[info]),1):
+        if not v or v.get('is_live') or v.get('vcodec')=='none': continue
+        thumbs=[v.get('thumbnail')]+[t.get('url') for t in reversed(v.get('thumbnails') or []) if not t.get('url','').endswith('.mhtml')]
+        rows.append(entry('video',thumbs,ref='https://'+urlsplit(url).netloc+'/',page=url,
+                          index=int(v.get('playlist_index') or i),identity=str(v.get('id') or ''),
+                          syndication='extractor_args' in opts))
+    return rows
+
+def discover(raw,lib):
+    url=normalize(raw)
+    d=site(url)
+    path=urlsplit(url).path.lower()
+    rows=[]
+    if not d or re.search(r'[.](gif|apng|png|webp|jpg|jpeg|avif|bmp|heic)$',path):
+        if not path.endswith(('.mpd','.m3u8')):
+            with get(url) as f:
+                mime=f.headers.get_content_type()
+                if mime.startswith('image/') or (mime in ('application/octet-stream','text/plain') and not path.endswith(('.mp4','.mov','.webm'))):
+                    return [entry('image',[url],[url])]
+                if mime in ('video/mp4','video/webm','video/quicktime'):
+                    return [entry('video',[],[url])]
+    if d=='xiaohongshu.com':
+        note,meta=rednote(url)
+        ref='https://www.xiaohongshu.com/'
+        images=note.get('imageList') or []
+        if note.get('type') in ('normal','image') or (note.get('type')!='video' and not note.get('video') and not meta.videos):
+            rows=gallery(url,pictures(url),ref,images)
+            if rows: return rows
+        thumbs=image_urls(note.get('cover') or {})+meta.images
+        if images: thumbs+=image_urls(images[0])
+        v=note.get('video') or {}
+        links=stream_urls((v.get('media') or {}).get('stream') or {})
+        key=(v.get('consumer') or {}).get('originVideoKey')
+        if key: links.insert(0,'https://sns-video-bd.xhscdn.com/'+key)
+        if links or meta.videos:
+            return [entry('video',thumbs,links+meta.videos,ref,fallback=url)]
+    if d=='douyin.com':
+        try: item=douyin(url)
+        except ValueError: item={}
+        if item:
+            rows=gallery(url,pictures(url),'https://www.iesdouyin.com/',item.get('images') or [])
+            if rows: return rows
+            v=item.get('video') or {}
+            thumbs=[u for key in ('cover','origin_cover','dynamic_cover') for u in (v.get(key) or {}).get('url_list') or []]
+            if thumbs: return [entry('video',thumbs,fallback=url)]
+    if d in ('x.com','twitter.com'):
+        try:
+            post=x_post(url)
+            for media in post.get('mediaDetails') or []:
+                thumb=media.get('media_url_https')
+                if media.get('type')=='photo' and thumb:
+                    rows.append(entry('image',[thumb+':small',thumb],[thumb+':orig',thumb],'https://x.com/'))
+                elif media.get('type') in ('video','animated_gif'):
+                    variants=sorted((media.get('video_info') or {}).get('variants') or [],key=lambda x:x.get('bitrate') or 0,reverse=True)
+                    links=[v['url'] for v in variants if v.get('content_type')=='video/mp4' and v.get('url')]
+                    if links: rows.append(entry('video',[thumb],links,'https://x.com/'))
+            if rows and len(rows)==len(post.get('mediaDetails') or []): return rows
+        except Exception: pass
+        rows=[r for r in rows if r['kind']=='image']
+    if d in ('weibo.com','weibo.cn'):
+        try:
+            data=weibo_post(url)
+            rows=gallery(url,pictures(url),'https://weibo.com/')
+            if rows and not data.get('page_info') and not data.get('mix_media_info'): return rows
+        except Exception: pass
+    try: rows.extend(inspect_video(url,lib))
+    except Exception:
+        if not rows: raise
+    if not rows: raise ValueError('没有媒体')
+    return rows
+
+def save_one(row,lib):
+    num=row['number']
+    kind='image' if row['kind']=='image' else 'video'
+    error=ValueError('没有可用地址')
+    for u in row['urls']:
+        try: return transfer(u,row['ref'],num,kind)
+        except Exception as exc: error=exc
+    if row.get('fallback'):
+        # Single-video notes only. Never fall back to downloading a whole playlist.
+        return video(row['fallback'],lib)
+    if not row.get('page'): raise error
+    opts=video_options(lib)
+    opts['playlist_items']=str(row['index'])
+    opts['outtmpl']='clip-%03d.%%(ext)s'%num
+    if row.get('syndication'): opts['extractor_args']={'twitter':{'api':['syndication']}}
+    def same(info,**kwargs):
+        if info.get('is_live') or (row.get('identity') and info.get('id') and str(info['id'])!=row['identity']):
+            return '媒体已变化，请重新解析'
+    opts['match_filter']=same
+    with YoutubeDL(opts) as dl: dl.extract_info(row['page'],download=True)
+
+def selected(rows,lib):
+    failures=[]
+    for pos,row in enumerate(rows,1):
+        number=int(row['number'])
+        print('ITEM %d %d %d'%(number,pos,len(rows)),flush=True)
+        try:
+            save_one(row,lib)
+            if not any(re.fullmatch(r'(?:clip-)?%03d[.](jpg|png|webp|gif|bmp|avif|heic|mp4|mkv|webm|mov|flv|m4v|ts|3gp)'%number,f) and os.path.getsize(f)>0 for f in os.listdir()):
+                raise ValueError('没有媒体')
+        except Exception as exc: failures.append(exc)
+    if failures: raise failures[0]
+
 if __name__=='__main__':
-    try: auto(sys.argv[1],sys.argv[2])
+    try:
+        if sys.argv[1]=='inspect':
+            rows=discover(sys.argv[3],sys.argv[2])
+            for i,row in enumerate(rows,1): row['number']=i
+            print('CATALOG '+json.dumps(rows,ensure_ascii=True,separators=(',',':')),flush=True)
+        elif sys.argv[1]=='save':
+            selected(json.load(sys.stdin),sys.argv[2])
+        else: raise ValueError('未知操作')
     except Exception as exc:
         print('RESULT_ERROR '+explain(exc),flush=True)
         sys.exit(1)
