@@ -31,7 +31,18 @@ public class Main extends Activity {
     int ink,sub,card,accent,base,soft;
     Button start,open,source,all;
     TextView updates;
-    LinearLayout grid;
+    LinearLayout grid,entryPanel,resultPanel,previewHeader;
+    TextView heading,platforms,guide;
+    Button edit;
+    boolean inPreview(){return media.length()>0;}
+    void returnToInput(){
+        if(running){Toast.makeText(this,"请先完成或取消下载",Toast.LENGTH_SHORT).show();return;}
+        reset();message="等待解析";refresh();scroll.scrollTo(0,0);
+    }
+    @Override public void onBackPressed(){
+        if(inPreview())returnToInput();
+        else super.onBackPressed();
+    }
     ScrollView scroll;
     final ArrayList<Button> buttons=new ArrayList<>();
     static volatile JSONArray media=new JSONArray();
@@ -86,14 +97,15 @@ public class Main extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);sv.addView(root);
         root.setPadding(dp(20),dp(16),dp(20),dp(30));
-        TextView h=label(root,"拾存",30,ink,0);h.setCompoundDrawablesWithIntrinsicBounds(0,0,R.drawable.logo,0);
+        TextView h=heading=label(root,"拾存",27,ink,0);h.setCompoundDrawablesWithIntrinsicBounds(0,0,R.drawable.logo,0);
         h.setGravity(Gravity.CENTER_VERTICAL);
-        label(root,"抖音  ·  小红书  ·  YouTube  ·  微博  ·  X",14,sub,6);
+        platforms=label(root,"抖音  ·  小红书  ·  YouTube  ·  微博  ·  X",14,sub,6);
         updates=label(root,"",14,accent,10);
         updates.setGravity(Gravity.CENTER);updates.setMinHeight(dp(44));updates.setBackground(box(soft,14));
         updates.setOnClickListener(v->startActivity(new Intent(this,UpdateActivity.class)));
-        LinearLayout p=panel(root);
+        LinearLayout p=entryPanel=panel(root);
         label(p,"分享链接",19,ink,0);
+        label(p,"先查看预览，再选择要下载的图片或视频。",14,sub,5);
         input=add(p,new EditText(this),82,14);input.setId(101);input.setBackground(box(base,15));
         input.setPadding(dp(13),dp(12),dp(13),dp(12));input.setTextSize(15);input.setGravity(Gravity.TOP);
         input.setTextColor(ink);input.setHintTextColor(sub);input.setHint("粘贴链接或整段分享文案\n每次识别一条链接");
@@ -112,10 +124,17 @@ public class Main extends Activity {
                 }
             }
         });
-        start=button(p,"解析链接",v->launch());start.setTextSize(17);start.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout result=panel(root);
+        start=button(p,"解析并预览",v->launch());start.setTextSize(17);start.setTypeface(Typeface.DEFAULT_BOLD);
+        previewHeader=add(root,new LinearLayout(this),48,0);
+        previewHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView pageName=label(previewHeader,"媒体预览",24,ink,0);
+        pageName.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        edit=button(previewHeader,"‹  编辑链接",v->returnToInput());
+        edit.setLayoutParams(new LinearLayout.LayoutParams(dp(112),dp(46)));
+        LinearLayout result=resultPanel=panel(root);
+        result.setPadding(dp(16),dp(12),dp(16),dp(12));
         status=label(result,message,18,ink,0);
-        label(result,"选择单项或全部下载到 Download / 拾存",13,sub,5);
+        guide=label(result,"",13,sub,5);
         all=button(result,"全部下载",v->save(0));
         all.setBackground(box(0xff4745d8,14));all.setTextColor(Color.WHITE);
         grid=add(root,new LinearLayout(this),-1,0);grid.setOrientation(1);
@@ -134,7 +153,7 @@ public class Main extends Activity {
     }
     void showVersion(){
         GitRelease next=Updates.available(this);
-        updates.setText(next==null?"拾存 "+Updates.version(this)+"   ·   检查更新  ›":"发现新版本 "+next.version+"   ·   查看更新  ›");
+        updates.setText(next==null?"检查更新  ›":"更新至 "+next.version+"  ›");
     }
     @Override protected void onResume(){
         super.onResume();
@@ -161,6 +180,34 @@ public class Main extends Activity {
     static void reset(){
         media=new JSONArray();done.clear();cache.evictAll();current=0;parsedUrl=null;sourceUrl=null;recent=null;
     }
+    void thumbnail(JSONArray list,JSONObject item,ImageView photo,TextView hint){
+        hint.setText("正在加载预览…");hint.setVisibility(View.VISIBLE);hint.setOnClickListener(null);
+        Bitmap saved=cache.get(item);
+        if(saved!=null){photo.setImageBitmap(saved);hint.setVisibility(View.GONE);return;}
+        Preview.pool.execute(()->{
+            if(media!=list||isDestroyed())return;
+            Bitmap b;
+            try{b=Preview.load(item);}catch(RuntimeException ex){b=null;}
+            final Bitmap bitmap=b;
+            ui.post(()->{
+                if(active!=this||media!=list)return;
+                if(bitmap==null){
+                    hint.setText("预览加载失败\n点击重试");
+                    hint.setOnClickListener(v->thumbnail(list,item,photo,hint));return;
+                }
+                cache.put(item,bitmap);photo.setImageBitmap(bitmap);hint.setVisibility(View.GONE);
+            });
+        });
+    }
+    void enlarge(ImageView image){
+        if(image.getDrawable()==null)return;
+        Dialog dialog=new Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        ImageView large=new ImageView(this);large.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        large.setImageDrawable(image.getDrawable().getConstantState().newDrawable());
+        large.setBackgroundColor(Color.BLACK);large.setContentDescription("关闭大图");
+        large.setOnClickListener(v->dialog.dismiss());
+        dialog.setContentView(large);dialog.show();
+    }
     void showGrid(){
         final JSONArray list=media;
         grid.removeAllViews();buttons.clear();displayed=list;
@@ -177,40 +224,46 @@ public class Main extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
             if(i%2!=0)lp.leftMargin=dp(10);
             row.addView(tile,lp);
-            FrameLayout frame=add(tile,new FrameLayout(this),list.length()==1?212:158,0);
+            FrameLayout frame=add(tile,new FrameLayout(this),list.length()==1?Math.min(260,Math.max(155,getResources().getConfiguration().screenHeightDp-365)):180,0);
             frame.setBackground(box(soft,12));frame.setClipToOutline(true);
             TextView hint=new TextView(this);hint.setText("加载预览…");hint.setTextSize(13);hint.setTextColor(sub);
             hint.setGravity(Gravity.CENTER);frame.addView(hint);
             ImageView photo=new ImageView(this);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
             frame.addView(photo,new FrameLayout.LayoutParams(-1,-1));
             String kind=item.optString("kind");
-            String label=kind.equals("image")?"图片":kind.equals("motion")?"▶  动态片段":"▶  视频";
+            String type=kind.equals("image")?"图片":kind.equals("motion")?"动态片段":"视频";
+            String label=kind.equals("image")?type:"▶  "+type;
             String desc=label+"  "+String.format(Locale.ROOT,"%02d",num);
             photo.setContentDescription(desc);
             TextView badge=new TextView(this);badge.setText(desc);badge.setTextColor(Color.WHITE);badge.setTextSize(12);
             badge.setBackground(box(0xb3181934,9));badge.setPadding(dp(8),dp(4),dp(8),dp(4));
             FrameLayout.LayoutParams position=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.START);
             position.setMargins(dp(6),0,0,dp(6));frame.addView(badge,position);
-            Button get=button(tile,"下载",v->save(num));get.setContentDescription("下载"+desc);
+            Button get=button(tile,"下载"+type,v->save(num));get.setTag("下载"+type);get.setContentDescription("下载"+desc);
+            get.setBackground(box(soft,12));get.setTypeface(Typeface.DEFAULT_BOLD);
             buttons.add(get);
             if(i==list.length()-1&&i%2==0&&i>0){
                 LinearLayout.LayoutParams space=new LinearLayout.LayoutParams(0,1,1);space.leftMargin=dp(10);
                 row.addView(new Space(this),space);
             }
-            Bitmap cached=cache.get(item);
-            if(cached!=null){photo.setImageBitmap(cached);hint.setVisibility(View.GONE);}
-            else Preview.pool.execute(()->{
-                if(media!=list||isDestroyed())return;
-                Bitmap b=Preview.load(item);
-                ui.post(()->{
-                    if(active!=this||media!=list)return;
-                    if(b==null){hint.setText("暂无预览");return;}
-                    cache.put(item,b);photo.setImageBitmap(b);hint.setVisibility(View.GONE);
-                });
-            });
+            thumbnail(list,item,photo,hint);
+            photo.setOnClickListener(v->enlarge(photo));
+            hint.bringToFront();
         }
     }
     void refresh(){
+        boolean preview=inPreview();
+        heading.setText("拾存  "+Updates.version(this));
+        heading.setVisibility(preview?View.GONE:View.VISIBLE);
+        previewHeader.setVisibility(preview?View.VISIBLE:View.GONE);
+        platforms.setVisibility(preview?View.GONE:View.VISIBLE);
+        updates.setVisibility(preview?View.GONE:View.VISIBLE);
+        entryPanel.setVisibility(preview?View.GONE:View.VISIBLE);
+        resultPanel.setVisibility(preview||running||parsedUrl!=null?View.VISIBLE:View.GONE);
+        grid.setVisibility(preview?View.VISIBLE:View.GONE);
+        guide.setVisibility(preview?View.VISIBLE:View.GONE);
+        guide.setText(done.isEmpty()?"点击预览图可放大，点击下方按钮才会下载。":"已下载 "+done.size()+" / "+media.length()+" 项  ·  Download / 拾存");
+        edit.setVisibility(preview?View.VISIBLE:View.GONE);edit.setEnabled(!running);
         if(displayed!=media)showGrid();
         input.setEnabled(!running);paste.setEnabled(!running);clear.setEnabled(!running);
         all.setVisibility(media.length()==0?View.GONE:View.VISIBLE);
@@ -220,12 +273,12 @@ public class Main extends Activity {
         for(int i=0;i<buttons.size();i++){
             Button b=buttons.get(i);
             b.setEnabled(!running&&!done.contains(i+1));
-            b.setText(done.contains(i+1)?"已下载":running&&current==i+1?"下载中…":"下载");
+            b.setText(done.contains(i+1)?"已下载":running&&current==i+1?"下载中…":b.getTag().toString());
             b.setAlpha(b.isEnabled()||current==i+1?1f:0.6f);
         }
         source.setVisibility(!running&&sourceUrl!=null?View.VISIBLE:View.GONE);
         status.setText(message);open.setVisibility(recent==null?View.GONE:View.VISIBLE);
-        start.setText(running?(inspecting?"取消解析":"取消下载"):"解析链接");
+        start.setText(running?(inspecting?"取消解析":"取消下载"):"解析并预览");
         start.setBackground(box(running?0xff923d30:0xff4745d8,16));start.setTextColor(Color.WHITE);
         if(running)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -243,6 +296,7 @@ public class Main extends Activity {
     }
     void save(int target){
         if(running){stopJob();return;}
+        if(!inPreview()||!Objects.equals(link(),parsedUrl))return;
         JSONArray pick=new JSONArray();
         for(int i=0;i<media.length();i++){
             if((target==0||target==i+1)&&!done.contains(i+1))pick.put(media.optJSONObject(i));
@@ -253,7 +307,7 @@ public class Main extends Activity {
     }
     void begin(String url,JSONArray pick){
         running=true;cancel=false;inspecting=pick==null;sourceUrl=null;
-        message=inspecting?"正在解析链接…":"正在准备下载…";refresh();
+        message=inspecting?"正在解析并预览…":"正在准备下载…";refresh();
         Context c=getApplicationContext();
         work.execute(()->download(c,url,pick));
     }
@@ -261,7 +315,7 @@ public class Main extends Activity {
         boolean scan=pick==null;
         JSONArray found=new JSONArray();
         Set<Integer> savedItems=new HashSet<>();
-        File dir=new File(c.getCacheDir(),"media");
+        File dir=new File(c.getCacheDir(),scan?"inspect-only":"media");
         int count=0,photos=0,animated=0;
         Set<String> moving=new HashSet<>();
         String info="未找到可下载的内容，请检查链接或访问权限";
@@ -307,7 +361,16 @@ public class Main extends Activity {
             }
             int code=proc.waitFor();
             if(scan){
-                if(code==0&&found.length()>0)info="已找到 "+found.length()+" 项";
+                if(code==0&&found.length()>0){
+                    int images=0;
+                    for(int i=0;i<found.length();i++){
+                        JSONObject row=found.getJSONObject(i);
+                        if(row.getInt("number")!=i+1)throw new IOException("Unexpected item index");
+                        if("image".equals(row.getString("kind")))images++;
+                    }
+                    int videos=found.length()-images;
+                    info=(images==0?"":images+" 张图片")+(videos>0&&images>0?"  ·  ":"")+(videos==0?"":videos+" 个视频");
+                }
                 else found=new JSONArray();
                 return;
             }
@@ -337,19 +400,20 @@ public class Main extends Activity {
         }catch(Exception e){info=count>0?"已保存 "+count+" 个文件，后续失败":scan?"解析失败，请检查链接或重试":"保存失败，请检查存储空间和引擎兼容性";}
         finally{
             if(proc!=null)proc.destroy();proc=null;clean(dir);
+
             String end=cancel?(scan?"已取消解析":"已取消，已保存 "+count+" 个文件"):info;
             JSONArray result=cancel?new JSONArray():found;
             String host=Uri.parse(url).getHost();
             boolean showSource=result.length()==0&&count==0&&!cancel&&host!=null&&host.matches("(?i)(.*[.])?(xhslink|xiaohongshu)[.]com");
             ui.post(()->{
                 if(scan)media=result;
-                done.addAll(savedItems);current=0;sourceUrl=showSource?url:null;running=false;message=end;
+                done.addAll(savedItems);current=0;sourceUrl=showSource?url:null;running=false;message=!scan&&!savedItems.isEmpty()&&done.size()==media.length()?"已全部保存，共 "+media.length()+" 项":end;
                 if(active!=null){
                     if(!url.equals(active.link())){reset();message="等待解析";}
                     active.refresh();
                     if(scan&&media.length()>0){
                         Main view=active;
-                        view.scroll.post(()->view.scroll.smoothScrollTo(0,Math.max(0,view.grid.getTop()-view.dp(145))));
+                        view.scroll.post(()->view.scroll.scrollTo(0,0));
                     }
                 }
             });
