@@ -30,6 +30,7 @@ public class Main extends Activity {
     static final Pattern LINK=Pattern.compile("https?://[a-zA-Z0-9._~:/?#\\[\\]@!$&'()*+,=%;-]+",Pattern.CASE_INSENSITIVE);
     int ink,sub,card,accent,base,soft;
     Button start,open,source,all;
+    TextView updates;
     LinearLayout grid;
     ScrollView scroll;
     final ArrayList<Button> buttons=new ArrayList<>();
@@ -88,6 +89,9 @@ public class Main extends Activity {
         TextView h=label(root,"拾存",30,ink,0);h.setCompoundDrawablesWithIntrinsicBounds(0,0,R.drawable.logo,0);
         h.setGravity(Gravity.CENTER_VERTICAL);
         label(root,"抖音  ·  小红书  ·  YouTube  ·  微博  ·  X",14,sub,6);
+        updates=label(root,"",14,accent,10);
+        updates.setGravity(Gravity.CENTER);updates.setMinHeight(dp(44));updates.setBackground(box(soft,14));
+        updates.setOnClickListener(v->startActivity(new Intent(this,UpdateActivity.class)));
         LinearLayout p=panel(root);
         label(p,"分享链接",19,ink,0);
         input=add(p,new EditText(this),82,14);input.setId(101);input.setBackground(box(base,15));
@@ -127,6 +131,25 @@ public class Main extends Activity {
         label(root,"下载时请保持应用在前台。",13,sub,18);
         if(saved==null){if(parsedUrl!=null)input.setText(parsedUrl);receive(getIntent());}
         active=this;refresh();
+    }
+    void showVersion(){
+        GitRelease next=Updates.available(this);
+        updates.setText(next==null?"拾存 "+Updates.version(this)+"   ·   检查更新  ›":"发现新版本 "+next.version+"   ·   查看更新  ›");
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        showVersion();
+        Updates.schedule(this);
+        Updates.check(this,false,null);
+        if(Build.VERSION.SDK_INT>=33&&Updates.enabled(this)&&!Updates.prefs(this).getBoolean("asked",false)
+                &&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            Updates.prefs(this).edit().putBoolean("asked",true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},97);
+        }
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] grants){
+        super.onRequestPermissionsResult(code,names,grants);
+        if(code==97)Updates.notifyIfNeeded(this);
     }
     protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);receive(i);}
     void receive(Intent i){if(Intent.ACTION_SEND.equals(i.getAction()))input.setText(i.getStringExtra(Intent.EXTRA_TEXT));}

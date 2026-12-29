@@ -15,6 +15,16 @@
 
 实况照片和对应的动态片段分别列出，可以独立下载。动图在列表中展示静态预览，下载后保留源文件的动画。GIF、动态 WebP 和 APNG 按原格式保存，APNG 使用 .png 后缀。视频优先选择平台可用的高质量流，音视频分离时用 FFmpeg 合并。实际清晰度、水印和可用性取决于平台。请仅下载有权保存的内容。
 
+## 软件更新
+
+从 1.4 或更早版本升级时，请先手动安装一次 1.5 或更新版本。无需卸载旧版。打开拾存后可允许更新通知。首页点击版本栏即可手动检查，或关闭自动检查。
+
+默认在启动和后台联网时检查 GitHub 稳定版，两次成功的自动检查至少间隔约 12 小时。安卓可能因休眠、网络或省电策略推迟检查。关闭通知后仍可在首页看到新版本。应用不会自动下载安装包。点击下载后，应用会核对文件大小、SHA-256、包名、版本和签名。首次安装时可能需要在系统设置中允许拾存安装应用，最终安装由用户确认。
+
+## 发布新版
+
+提高 build.gradle 的 versionCode 和 versionName。请沿用原签名，并将签名后的 LinkSave-X.Y.apk 上传到标签为 vX.Y 的正式 GitHub Release。发布后把该版的 tag_name、body 和 assets（含 size、digest、state、name、browser_download_url）同步到 main 分支的 update.json，作为 GitHub API 限流时的备用清单。私钥与访问令牌不要放入仓库或 APK。
+
 ## 构建
 JDK 17，Android SDK 36，配置 ANDROID_HOME 后运行 gradlew.bat assembleDebug。正式构建运行 gradlew.bat assembleRelease 再用自己的密钥签名。源码包没有私钥。
 在项目根目录使用 Python 3.12 运行 python -B -S tests.py 和 python -B -S preview_tests.py 做离线检查。安装 Pillow 后运行 python motion_tests.py 检查动图帧和字节。check.py 是联网元数据测试，公开样例可能失效。
