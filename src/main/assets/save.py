@@ -34,6 +34,7 @@ def normalize(url):
                 _landing[url]=f.read(8*1024*1024).decode('utf-8','replace')
     if site(url) in ('douyin.com','iesdouyin.com'):
         m=re.search(r'(?:/(?:video|note|slides)/|modal_id=)(\d+)',url)
+        if m and '/slides/' in urlsplit(url).path: return 'https://www.douyin.com/slides/'+m[1]
         if m: return 'https://www.douyin.com/video/'+m[1]
     if site(url)=='xiaohongshu.com' and not urlsplit(url).path.startswith('/discovery/item/'):
         url=re.sub(r'^https?://[^/]+/(?:user/profile/[^/]+/|explore/|discovery/item/)','https://www.xiaohongshu.com/explore/',url)
@@ -47,8 +48,25 @@ def state(page, key):
     except ValueError: return json.JSONDecoder().raw_decode(js_to_json(raw))[0]
 
 @lru_cache(maxsize=1)
+def slides_detail(ident):
+    if not ident.isdigit(): return None
+    api=('https://www.iesdouyin.com/web/api/v2/aweme/slidesinfo/'
+         '?aweme_ids=%5B'+ident+'%5D&aid=6383&reflow_source=reflow_page&request_source=200')
+    try:
+        with get(api,'https://www.iesdouyin.com/share/slides/'+ident+'/') as f:
+            data=json.load(f)
+        for item in data.get('aweme_details') or []:
+            if str(item.get('aweme_id'))==ident and item.get('images'):
+                return item
+    except (OSError,ValueError,AttributeError,TypeError): pass
+    return None
+
+@lru_cache(maxsize=1)
 def douyin(url):
     ident=urlsplit(url).path.split('/')[-1]
+    if '/slides/' in urlsplit(url).path:
+        detail=slides_detail(ident)
+        if detail: return detail
     for path in ('video','note'):
         try:
             with get('https://www.iesdouyin.com/share/'+path+'/'+ident+'/') as f:
@@ -56,8 +74,16 @@ def douyin(url):
             for v in data['loaderData'].values():
                 if not isinstance(v,dict): continue
                 info=v.get('videoInfoRes') or v.get('noteInfoRes') or {}
-                if info.get('item_list'): return info['item_list'][0]
+                if info.get('item_list'):
+                    item=info['item_list'][0]
+                    if item.get('images') or item.get('image_post_info'):
+                        detail=slides_detail(ident)
+                        if detail and len(detail['images'])>=len(item.get('images') or []):
+                            return detail
+                    return item
         except Exception: continue
+    detail=slides_detail(ident)
+    if detail: return detail
     raise ValueError('抖音分享页不可用')
 
 from html.parser import HTMLParser
@@ -77,6 +103,7 @@ class Metadata(HTMLParser):
 @lru_cache(maxsize=1)
 def rednote(url):
     key=urlsplit(url).path.rstrip('/').split('/')[-1]
+    first=None
     for page in dict.fromkeys([url,url.replace('/explore/','/discovery/item/'),url.replace('/discovery/item/','/explore/')]):
         try:
             body=_landing.pop(page,None)
@@ -91,8 +118,24 @@ def rednote(url):
             mobile=(data.get('noteData') or {}).get('data') or {}
             notes=(data.get('note') or {}).get('noteDetailMap') or {}
             note=(notes.get(key) or {}).get('note') or mobile.get('noteData') or mobile.get('note') or {}
-            if note or meta.images or meta.videos: return note,meta
+            if not (note or meta.images or meta.videos): continue
+            if not note.get('imageList') and note.get('images_list'): note['imageList']=note['images_list']
+            photos=note.get('imageList') or []
+            if first and photos:
+                original,oldmeta=first
+                if not original.get('imageList'): return note,meta
+                # Match related media by image identity, never by a compacted video index.
+                by_id={v.get(k):v for v in photos if isinstance(v,dict) for k in ('traceId','fileId','file_id') if isinstance(v.get(k),str) and v[k]}
+                for im in original['imageList']:
+                    other=next((by_id[im[k]] for k in ('traceId','fileId','file_id') if isinstance(im.get(k),str) and im[k] in by_id),None)
+                    if other and not motion_urls(im,True) and motion_urls(other,True):
+                        im['livePhotoInfo']=other
+                return first
+            if not first: first=(note,meta)
+            if photos and any((im.get('livePhoto') or im.get('live_photo')) and not motion_urls(im,True) for im in photos): continue
+            if note: return first
         except (OSError,AttributeError,ValueError): continue
+    if first: return first
     raise ValueError('小红书链接无效，请重新分享')
 
 def candidates(values):
@@ -109,22 +152,71 @@ def image_urls(im):
     return sorted(urls,key=lambda u:not re.search(r'[.](gif|apng)($|[?!])|format[=/](gif|apng)',u,re.I))
 
 def stream_urls(stream):
-    choices=[item for group in (stream or {}).values() if isinstance(group,list)
-             for item in group if isinstance(item,dict)]
-    choices.sort(key=lambda x:(int(x.get('height') or 0),int(x.get('avgBitrate') or 0)),reverse=True)
-    return candidates(u for x in choices for u in [x.get('masterUrl'),x.get('url'),*(x.get('backupUrls') or [])])
+    def quality(x):
+        try: return int(float(x or 0))
+        except (ValueError,TypeError,OverflowError): return 0
+    ranked=[]
+    def visit(node,depth=0):
+        if depth>7: return
+        if isinstance(node,list):
+            for v in node: visit(v,depth+1)
+        elif isinstance(node,dict):
+            rank=(quality(node.get('height')),quality(node.get('avgBitrate') or node.get('bit_rate')))
+            for k in ('masterUrl','master_url','playUrl','play_url','url','url_list','urlList','backupUrls','backup_urls'):
+                values=node.get(k)
+                for u in values if isinstance(values,list) else [values]:
+                    if isinstance(u,str): ranked.append((rank,u))
+            for k,v in node.items():
+                if k not in ('cover','images','thumbnail','poster','image') and isinstance(v,(dict,list)):
+                    visit(v,depth+1)
+        elif isinstance(node,str) and node.lstrip().startswith(('{','[')):
+            try: visit(json.loads(node),depth+1)
+            except ValueError: pass
+    visit(stream)
+    return candidates(u for _,u in sorted(ranked,key=lambda x:x[0],reverse=True))
+
+def motion_urls(im,xhs=False):
+    if not isinstance(im,dict): return []
+    urls=[]
+    def collect(obj,depth=0):
+        if depth>5: return
+        if isinstance(obj,str) and obj.lstrip().startswith('{'):
+            try: obj=json.loads(obj)
+            except ValueError: return
+        if not isinstance(obj,dict): return
+        consumer=obj.get('consumer')
+        if xhs and isinstance(consumer,dict):
+            key=consumer.get('originVideoKey') or consumer.get('origin_video_key')
+            if isinstance(key,str) and key: urls.append('https://sns-video-bd.xhscdn.com/'+key.lstrip('/'))
+        for k in ('videoUrl','video_url','livePhotoUrl','live_photo_url','playUrl','play_url','masterUrl','master_url'):
+            urls.append(obj.get(k))
+        for k in ('stream','streams','play_addr','play_addr_h264','playAddr','bit_rate','bitRate','videoPlayAddr'):
+            urls.extend(stream_urls(obj.get(k)))
+        for k in ('video','livePhoto','live_photo','livePhotoInfo','live_photo_info','videoInfo','video_info','media','mediaV2'):
+            value=obj.get(k)
+            if isinstance(value,str) and value.startswith(('http://','https://','//')): urls.append(value)
+            else: collect(value,depth+1)
+    collect(im)
+    return candidates(urls)
 
 def motion_groups(url):
-    if site(url)=='xiaohongshu.com':
+    d=site(url)
+    if d=='xiaohongshu.com':
         note,_=rednote(url)
-        for im in note.get('imageList') or []:
-            stream=im.get('stream') or (im.get('video') or {}).get('stream')
-            yield stream_urls(stream) if isinstance(stream,dict) else []
-    elif site(url)=='douyin.com':
+        images=note.get('imageList') or []
+    elif d=='douyin.com':
         item=douyin(url)
-        for im in item.get('images') or (item.get('image_post_info') or {}).get('images') or []:
-            addr=(im.get('video') or {}).get('play_addr') or {}
-            yield candidates(addr.get('url_list') or [])
+        images=item.get('images') or (item.get('image_post_info') or {}).get('images') or []
+    elif d in ('weibo.cn','weibo.com'):
+        data=weibo_post(url)
+        info=data.get('pic_infos') or {}
+        keys=[k for k in data.get('pic_ids') or [] if k in info] or list(info)
+        images=[info[k] for k in keys] if info else data.get('pics') or []
+    else: return
+    for im in images:
+        try: links=motion_urls(im,d=='xiaohongshu.com')
+        except (ValueError,AttributeError,TypeError,KeyError): links=[]
+        yield links
 
 @lru_cache(maxsize=1)
 def weibo_post(url):
@@ -178,6 +270,7 @@ def store_response(f,num,kind):
         if head[8:12]==b'WEBP': mime='image/webp'
         if head[4:8]==b'ftyp':
             mime={b'avif':'image/avif',b'heic':'image/heic'}.get(head[8:12],'video/mp4')
+    if kind=='video' and head[4:8]==b'ftyp' and head[8:12] not in (b'avif',b'heic',b'mif1') and mime!='video/quicktime': mime='video/mp4'
     if mime=='image/apng': mime='image/png'
     ext={'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp','image/avif':'avif','image/heic':'heic','image/bmp':'bmp','video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov'}.get(mime)
     if not ext or not mime.startswith(kind+'/'): raise ValueError('文件类型不匹配')
@@ -335,11 +428,13 @@ def gallery(url,groups,ref,images=()):
         links=candidates(group)
         im=images[i] if i<len(images) else {}
         thumbs=[im.get('urlPre'),im.get('thumbnail')]
-        thumbs.extend(v.get('url') for v in im.get('infoList') or [] if v.get('imageScene') in ('H5_PRV','WB_PRV'))
+        thumbs.extend(v.get('url') for v in im.get('infoList') or [] if isinstance(v,dict) and v.get('imageScene') in ('H5_PRV','WB_PRV'))
         thumbs.extend((im.get('download_url_list') or [])[:1])
         thumbs.extend(links)
-        if links: rows.append(entry('image',thumbs,links,ref))
-        if i<len(motions) and motions[i]: rows.append(entry('motion',thumbs,motions[i],ref))
+        motion=motions[i] if i<len(motions) else []
+        missing=bool((im.get('livePhoto') or im.get('live_photo') or im.get('live_photo_type')) and not motion)
+        if links: rows.append(entry('image',thumbs,links,ref,sourceIndex=i+1,missingMotion=missing))
+        if motion: rows.append(entry('motion',thumbs,motion,ref,sourceIndex=i+1))
     return rows
 
 def inspect_video(url,lib):
@@ -379,7 +474,7 @@ def discover(raw,lib):
         note,meta=rednote(url)
         ref='https://www.xiaohongshu.com/'
         images=note.get('imageList') or []
-        if note.get('type') in ('normal','image') or (note.get('type')!='video' and not note.get('video') and not meta.videos):
+        if note.get('type') in ('normal','image') or (note.get('type')!='video' and (len(images)>1 or any(motion_urls(im,True) for im in images) or (not note.get('video') and not meta.videos))):
             rows=gallery(url,pictures(url),ref,images)
             if rows: return rows
         thumbs=image_urls(note.get('cover') or {})+meta.images

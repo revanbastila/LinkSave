@@ -67,6 +67,21 @@ def main():
         opts=yt.call_args.args[0]
         assert opts['playlist_items']=='2' and opts['outtmpl']=='clip-002.%(ext)s'
         assert opts['match_filter']({'id':'a'}) and not opts['match_filter']({'id':'b'})
+    def slides(url,ref=''):
+        if 'slidesinfo' in url:
+            photos=[{'url_list':['https://test/photo'],'video':False},
+                    {'url_list':['https://test/pic'],'video':{'play_addr':{'url_list':['https://test/live']}}},
+                    {'url_list':['https://test/plain']},
+                    {'url_list':['https://test/last'],'video':{'play_addr_h264':{'url_list':['https://test/live']}}}]
+            return Data(url,json.dumps({'aweme_details':[{'aweme_id':'123','images':photos}]}).encode(),'application/json')
+        return fetch(url,ref)
+    with tempfile.TemporaryDirectory() as td,contextlib.chdir(td),patch.object(save,'get',slides):
+        rows=catalog('https://www.iesdouyin.com/share/slides/123/')
+        assert not list(Path('.').iterdir())
+        assert [r['sourceIndex'] for r in rows if r['kind']=='motion']==[2,4]
+        save.selected([rows[-1]],'lib')
+        assert list(Path('.').iterdir())==[Path('006.mp4')]
+        assert save.motion_urls({'livePhoto':{'media':{'stream':{'h265':[{'master_url':'https://test/live','height':'unknown'}]}}}})==['https://test/live']
     print('Preview isolation, selection, remaining items and mixed media OK')
 
 if __name__=='__main__':

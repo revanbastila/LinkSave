@@ -231,9 +231,9 @@ public class Main extends Activity {
             ImageView photo=new ImageView(this);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
             frame.addView(photo,new FrameLayout.LayoutParams(-1,-1));
             String kind=item.optString("kind");
-            String type=kind.equals("image")?"图片":kind.equals("motion")?"动态片段":"视频";
+            String type=kind.equals("image")?"图片":kind.equals("motion")?"动态视频":"视频";
             String label=kind.equals("image")?type:"▶  "+type;
-            String desc=label+"  "+String.format(Locale.ROOT,"%02d",num);
+            String desc=label+"  "+String.format(Locale.ROOT,"%02d",item.optInt("sourceIndex",num));
             photo.setContentDescription(desc);
             TextView badge=new TextView(this);badge.setText(desc);badge.setTextColor(Color.WHITE);badge.setTextSize(12);
             badge.setBackground(box(0xb3181934,9));badge.setPadding(dp(8),dp(4),dp(8),dp(4));
@@ -362,14 +362,16 @@ public class Main extends Activity {
             int code=proc.waitFor();
             if(scan){
                 if(code==0&&found.length()>0){
-                    int images=0;
+                    int images=0,missing=0;
                     for(int i=0;i<found.length();i++){
                         JSONObject row=found.getJSONObject(i);
                         if(row.getInt("number")!=i+1)throw new IOException("Unexpected item index");
                         if("image".equals(row.getString("kind")))images++;
+                        if(row.optBoolean("missingMotion"))missing++;
                     }
                     int videos=found.length()-images;
                     info=(images==0?"":images+" 张图片")+(videos>0&&images>0?"  ·  ":"")+(videos==0?"":videos+" 个视频");
+                    if(missing>0)info+="\n"+missing+" 张实况照片未提供视频地址";
                 }
                 else found=new JSONArray();
                 return;
@@ -380,10 +382,12 @@ public class Main extends Activity {
                 if(cancel)break;
                 if(!f.getName().matches("(?:clip-)?[0-9]+\\.(jpg|png|webp|gif|bmp|avif|heic|mp4|mkv|webm|mov|flv|m4v|ts|3gp)")||f.length()==0)continue;
                 int number=Integer.parseInt(f.getName().replace("clip-","").split("[.]")[0]);
-                boolean wanted=false;
-                for(int i=0;i<pick.length();i++)if(pick.getJSONObject(i).getInt("number")==number)wanted=true;
-                if(!wanted||savedItems.contains(number))continue;
-                Uri uri=publish(c,f,prefix+f.getName());
+                JSONObject chosen=null;
+                for(int i=0;i<pick.length();i++)if(pick.getJSONObject(i).getInt("number")==number)chosen=pick.getJSONObject(i);
+                if(chosen==null||savedItems.contains(number))continue;
+                String suffix=f.getName().substring(f.getName().lastIndexOf('.'));
+                String output=String.format(Locale.ROOT,"%03d",chosen.optInt("sourceIndex",number))+suffix;
+                Uri uri=publish(c,f,prefix+output);
                 savedItems.add(number);
                 if(f.getName().matches(".*[.](jpg|png|webp|gif|bmp|avif|heic)"))photos++;
                 if(moving.contains(f.getName()))animated++;
