@@ -1,15 +1,15 @@
 {
-  "tag_name": "v1.6",
+  "tag_name": "v1.7",
   "draft": false,
   "prerelease": false,
-  "body": "点击「解析并预览」进入独立预览页，不自动保存。点击缩略图可放大，支持逐项下载和全部下载，自动跳过本次已保存的项目。已在 Android 12 模拟器验证图片和视频。可覆盖安装，旧版用户请确认首页显示拾存 1.6。",
+  "body": "修复混合图集丢失实况视频的问题。图片和动态视频按原图序号配对，可单独下载或全部下载。仅当平台提供视频地址时可保存对应片段。支持覆盖安装。",
   "assets": [
     {
-      "name": "LinkSave-1.6.apk",
+      "name": "LinkSave-1.7.apk",
       "state": "uploaded",
       "size": 63287497,
-      "digest": "sha256:fe9bfa4629f9715b04ffe00dba749a71cb60c6b3449bc80ebfa9882ccc42ac8e",
-      "browser_download_url": "https://github.com/revanbastila/LinkSave/releases/download/v1.6/LinkSave-1.6.apk"
+      "digest": "sha256:869faec6d1a646554e729cd9071935f51e6be95cb19d4168cd269571242755dd",
+      "browser_download_url": "https://github.com/revanbastila/LinkSave/releases/download/v1.7/LinkSave-1.7.apk"
     }
   ]
 }
